@@ -17,6 +17,7 @@
 #ifdef __mips__
 #include <sys/cachectl.h>
 #endif
+#include "SDL_timer.h"
 #include "SDL_log.h"
 #include "SDL_stdinc.h"
 #include "SDL_surface.h"
@@ -200,6 +201,10 @@ void FBDEV_Present(SDL_Surface *src) {
   long pitch, dx, dy, origin;
   Uint8 *base;
   Uint32 opaque;
+  /* SDL_FBDEV_STATS=1: log timings every 2 seconds. */
+  static Uint64 since, copy_sum, flip_sum;
+  static int frames;
+  Uint64 t0, t1, t2;
 
   if (!state) {
     state = fb_start(SDL_getenv("SDL_FBDEV")) ? -1 : 1;
@@ -210,6 +215,7 @@ void FBDEV_Present(SDL_Surface *src) {
   }
   if (state < 0)
     return;
+  t0 = SDL_GetPerformanceCounter();
 
   sideways = angle != 0;
   W = sideways ? var.yres : var.xres; /* screen as the player sees it */
@@ -280,6 +286,7 @@ void FBDEV_Present(SDL_Surface *src) {
   /* The mapping may be cached; the display reads RAM directly. */
   cacheflush((char *)base, var.yres * fix.line_length, DCACHE);
 #endif
+  t1 = SDL_GetPerformanceCounter();
   if (pages > 1) {
     var.xoffset = 0;
     var.yoffset = page * var.yres;
@@ -287,6 +294,26 @@ void FBDEV_Present(SDL_Surface *src) {
       page = (page + 1) % pages;
     else
       pages = 1, page = 0;
+  }
+
+  if (SDL_getenv("SDL_FBDEV_STATS")) {
+    double ms = 1000.0 / SDL_GetPerformanceFrequency();
+    t2 = SDL_GetPerformanceCounter();
+    if (!since)
+      since = t0;
+    copy_sum += t1 - t0;
+    flip_sum += t2 - t1;
+    ++frames;
+    if ((t2 - since) * ms >= 2000) {
+      double total = (t2 - since) * ms;
+      SDL_Log("perf: %dx%d->%dx%d fps=%.1f copy=%.1fms flip=%.1fms other=%.1fms",
+              src->w, src->h, w, h, frames * 1000 / total,
+              copy_sum * ms / frames, flip_sum * ms / frames,
+              (total - (copy_sum + flip_sum) * ms) / frames);
+      since = t2;
+      copy_sum = flip_sum = 0;
+      frames = 0;
+    }
   }
 }
 #endif
