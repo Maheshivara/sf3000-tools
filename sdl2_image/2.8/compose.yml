@@ -1,0 +1,9 @@
+services:
+  sf3000-sdl2_image-builder:
+    build: .
+    env_file:
+      - .env
+    working_dir: /project
+    volumes:
+      - ./project:/project
+    user: "${MY_UID}:${MY_GID}"
