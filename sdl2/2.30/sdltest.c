@@ -5,12 +5,40 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#define W 854
-#define H 480
+static int W = 854, H = 480; /* used if the size can't be read */
 static volatile sig_atomic_t quit;
 static void stop(int s) {
   (void)s;
   quit = 1;
+}
+
+/* One big-endian 32-bit device tree value, 0 if it can't be read. */
+static int dt_u32(const char *path) {
+  unsigned char b[4];
+  int v = 0;
+  FILE *f = fopen(path, "rb");
+  if (!f)
+    return 0;
+  if (fread(b, 1, 4, f) == 4)
+    v = (int)((unsigned)b[0] << 24 | (unsigned)b[1] << 16 |
+              (unsigned)b[2] << 8 | b[3]);
+  fclose(f);
+  return v;
+}
+
+/* Boot size from the device tree, else TF_PANEL_W/H, as landscape. */
+static void screen_size(void) {
+  int w = dt_u32("/proc/device-tree/hcrtos/boot-fb0/xres");
+  int h = dt_u32("/proc/device-tree/hcrtos/boot-fb0/yres");
+  if (w <= 0 || h <= 0) {
+    const char *ew = getenv("TF_PANEL_W"), *eh = getenv("TF_PANEL_H");
+    w = ew ? atoi(ew) : 0;
+    h = eh ? atoi(eh) : 0;
+  }
+  if (w > 0 && h > 0) {
+    W = w > h ? w : h;
+    H = w > h ? h : w;
+  }
 }
 
 static void fill(SDL_Renderer *r, int x, int y, int w, int h, int cr, int cg,
@@ -50,6 +78,9 @@ int main(int argc, char **argv) {
   int seconds = argc > 1 ? atoi(argv[1]) : 30;
   setenv("SDL_VIDEODRIVER", "dummy", 0);
   setenv("SDL_FBDEV", "/dev/fb0", 0);
+  screen_size();
+  printf("window %dx%d\n", W, H);
+  fflush(stdout);
   if (SDL_Init(SDL_INIT_VIDEO)) {
     fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
     return 1;
@@ -113,6 +144,9 @@ int main(int argc, char **argv) {
       dy = -dy;
 
     /* One square per button, lit while held. */
+    int step = (W - 48) / (SDL_CONTROLLER_BUTTON_MAX + 2);
+    if (step > 34)
+      step = 34; /* narrower screens get smaller squares */
     for (int i = 0; pad && i < SDL_CONTROLLER_BUTTON_MAX + 2; ++i) {
       int held =
           i < SDL_CONTROLLER_BUTTON_MAX
@@ -122,7 +156,7 @@ int main(int argc, char **argv) {
                     (SDL_GameControllerAxis)(SDL_CONTROLLER_AXIS_TRIGGERLEFT +
                                              i - SDL_CONTROLLER_BUTTON_MAX)) >
                     0;
-      fill(r, 24 + i * 34, H - 120, 28, 28, held ? 0 : 70, held ? 255 : 70,
+      fill(r, 24 + i * step, H - 120, step - 6, step - 6, held ? 0 : 70, held ? 255 : 70,
            held ? 0 : 70);
     }
     if (pad) {

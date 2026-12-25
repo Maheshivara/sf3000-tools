@@ -56,21 +56,59 @@ static void set_scale(unsigned w, unsigned h, unsigned panel_w,
     SDL_Log("fbdev: cannot set the scaler");
 }
 
+static unsigned panel_w, panel_h; /* native size of a turned panel */
+
+/* One big-endian 32-bit device tree value, 0 if it can't be read. */
+static unsigned dt_u32(const char *path) {
+  unsigned char b[4];
+  unsigned v = 0;
+  FILE *f = fopen(path, "rb");
+  if (!f)
+    return 0;
+  if (fread(b, 1, 4, f) == 4)
+    v = (unsigned)b[0] << 24 | (unsigned)b[1] << 16 | (unsigned)b[2] << 8 |
+        b[3];
+  fclose(f);
+  return v;
+}
+
+/* Boot size from the device tree, else zhijack's TF_PANEL_W/H, else the
+ * framebuffer size turned sideways. */
+static void find_panel(void) {
+  const char *w, *h;
+
+  panel_w = dt_u32("/proc/device-tree/hcrtos/boot-fb0/xres");
+  panel_h = dt_u32("/proc/device-tree/hcrtos/boot-fb0/yres");
+  if (panel_w && panel_h)
+    return;
+
+  /* These are landscape values, so they are swapped. */
+  w = SDL_getenv("TF_PANEL_W");
+  h = SDL_getenv("TF_PANEL_H");
+  if (w && h && SDL_atoi(w) > 0 && SDL_atoi(h) > 0) {
+    panel_w = SDL_atoi(h);
+    panel_h = SDL_atoi(w);
+    return;
+  }
+
+  panel_w = saved.yres;
+  panel_h = saved.xres;
+}
+
 static void fb_restore(void) {
   if (!switched)
     return;
   switched = 0;
   saved.activate = FB_ACTIVATE_NOW;
   ioctl(fd, FBIOPUT_VSCREENINFO, &saved);
-  /* The panel is the saved size turned sideways. */
-  set_scale(saved.xres, saved.yres, saved.yres, saved.xres);
+  set_scale(saved.xres, saved.yres, panel_w, panel_h);
 }
 
 /* Scan out the panel's own portrait size, so nothing resamples the picture. */
 static int to_portrait(void) {
   struct fb_var_screeninfo v = var;
-  v.xres = v.xres_virtual = saved.yres;
-  v.yres = saved.xres;
+  v.xres = v.xres_virtual = panel_w;
+  v.yres = panel_h;
   v.yres_virtual = 3 * v.yres;
   v.xoffset = v.yoffset = 0;
   v.activate = FB_ACTIVATE_NOW;
@@ -81,8 +119,8 @@ static int to_portrait(void) {
   }
   switched = 1;
   atexit(fb_restore);
-  if (ioctl(fd, FBIOGET_VSCREENINFO, &var) < 0 || var.xres != saved.yres ||
-      var.yres != saved.xres)
+  if (ioctl(fd, FBIOGET_VSCREENINFO, &var) < 0 || var.xres != panel_w ||
+      var.yres != panel_h)
     return -1;
   set_scale(var.xres, var.yres, var.xres, var.yres);
   return 0;
@@ -97,8 +135,11 @@ static int fb_start(const char *path) {
   angle = panel_angle();
   if (angle != 90 && angle != 270)
     angle = 0;
-  if (angle && var.xres > var.yres && to_portrait())
-    return -1;
+  if (angle) {
+    find_panel();
+    if ((var.xres != panel_w || var.yres != panel_h) && to_portrait())
+      return -1;
+  }
   if (ioctl(fd, FBIOGET_FSCREENINFO, &fix) < 0)
     return -1;
   mem = mmap(NULL, fix.smem_len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
