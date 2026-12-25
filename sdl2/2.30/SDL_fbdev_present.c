@@ -122,7 +122,6 @@ static int to_portrait(void) {
   if (ioctl(fd, FBIOGET_VSCREENINFO, &var) < 0 || var.xres != panel_w ||
       var.yres != panel_h)
     return -1;
-  set_scale(var.xres, var.yres, var.xres, var.yres);
   return 0;
 }
 
@@ -139,7 +138,12 @@ static int fb_start(const char *path) {
     find_panel();
     if ((var.xres != panel_w || var.yres != panel_h) && to_portrait())
       return -1;
+
+    set_scale(var.xres, var.yres, var.xres, var.yres);
   }
+
+  if (ioctl(fd, FBIOBLANK, FB_BLANK_UNBLANK) < 0)
+    SDL_Log("fbdev: cannot unblank");
   if (ioctl(fd, FBIOGET_FSCREENINFO, &fix) < 0)
     return -1;
   mem = mmap(NULL, fix.smem_len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
